@@ -117,7 +117,7 @@ def _load_cache() -> dict[str, dict]:
     if _cache is None:
         _cache = {}
         if _CACHE_FILE.exists():
-            for line in _CACHE_FILE.read_text().splitlines():
+            for line in _CACHE_FILE.read_text(encoding="utf-8").splitlines():
                 try:
                     row = json.loads(line)
                     _cache[row["key"]] = row
@@ -180,6 +180,23 @@ def _openai(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str,
     return resp.choices[0].message.content or "", u.prompt_tokens, u.completion_tokens
 
 
+def _claude_bin() -> str:
+    """Path of the `claude` executable. On Windows npm installs a claude.CMD shim, which
+    subprocess cannot start without a shell (and cmd.exe would mangle a multi-line system
+    prompt), so resolve the native claude.exe it wraps. CLAUDE_BIN overrides the lookup."""
+    import shutil
+    from pathlib import Path
+
+    if os.getenv("CLAUDE_BIN"):
+        return os.environ["CLAUDE_BIN"]
+    found = shutil.which("claude") or "claude"
+    if found.lower().endswith((".cmd", ".bat", ".ps1")):
+        exe = Path(found).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+        if exe.exists():
+            return str(exe)
+    return found
+
+
 def _claude_cli(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str, int, int]:
     # The CLI has no temperature/max_tokens flags; token counts are approximated.
     # --system-prompt replaces Claude Code's coding-agent prompt: without it the model, given no
@@ -188,9 +205,9 @@ def _claude_cli(model: str, system: str, prompt: str, max_tokens: int) -> tuple[
     import tempfile
 
     out = subprocess.run(
-        ["claude", "-p", "--model", model, "--output-format", "text", "--tools", "",
+        [_claude_bin(), "-p", "--model", model, "--output-format", "text", "--tools", "",
          "--system-prompt", system],
-        input=prompt, capture_output=True, text=True, timeout=300, cwd=tempfile.gettempdir())
+        input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, cwd=tempfile.gettempdir())
     if out.returncode != 0:
         raise RuntimeError(f"claude -p failed (exit {out.returncode}): {(out.stderr or out.stdout).strip()[-400:]}")
     text = out.stdout.strip()
@@ -205,7 +222,7 @@ def _codex_cli(model: str, system: str, prompt: str, max_tokens: int) -> tuple[s
         out = subprocess.run(
             ["codex", "exec", "--skip-git-repo-check", "-s", "read-only", "-m", model,
              "-c", "model_reasoning_effort=low", "-o", last.name, "-"],
-            input=full, capture_output=True, text=True, timeout=600, cwd=tempfile.gettempdir())
+            input=full, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, cwd=tempfile.gettempdir())
         if out.returncode != 0:
             raise RuntimeError(f"codex exec failed (exit {out.returncode}): {(out.stderr or out.stdout).strip()[-400:]}")
         text = open(last.name).read().strip()
@@ -269,7 +286,7 @@ def chat(prompt: str, system: str = "You are a helpful assistant.", tier: str = 
         row = {"key": key, "text": text, "in": tin, "out": tout, "sec": round(sec, 2)}
         with _lock:
             cache[key] = row
-            with _CACHE_FILE.open("a") as f:
+            with _CACHE_FILE.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
     return text
 
